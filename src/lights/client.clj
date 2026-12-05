@@ -33,7 +33,8 @@
 
   Light names are vectors which provide a hierarchical path from large groups
   to single lights. We use these groups to assign similar colors and
-  lightnesses to lights that are within the same fixture more often.")
+  lightnesses to lights that are within the same fixture more often."
+  (:require [clojure.pprint :refer [pprint]]))
 
 (defprotocol Client
   (config [_]
@@ -84,24 +85,32 @@
 
   (get-lights [this]
     (->> clients
-         (pmap (fn [id client]
+         (pmap (fn [[client-id client]]
                  (->> (get-lights client)
                       ; Wrap all IDs with the client ID
-                      (mapv (fn [light]
-                              (assoc light :id [id (:id light)]))))))
-         (merge-with (fn [l1 l2]
-                       (throw (IllegalStateException.
-                                (str "Two lights with same name:\n"
-                                     (pr-str l1) "\n"
-                                     (pr-str l2))))))))
+                      (reduce (fn [m [id light]]
+                                (let [id' [client-id id]]
+                                  (assoc m id' (assoc light :id id'))))
+                              {}))))
+         (reduce (partial merge-with
+                          (fn [l1 l2]
+                            (throw (IllegalStateException.
+                                     (str "Two lights with same name:\n"
+                                          (pr-str l1) "\n"
+                                          (pr-str l2))))))
+                 {})))
 
   (set-lights! [this lights]
-    (->> (group-by (comp first :id) lights)
-         (pmap (fn [[client lights]]
-                 (->> lights
-                      (mapv (fn [light]
-                             (update light :id second)))
-                      (set-lights! client))))
+    (->> (group-by (comp first key) lights)
+         (pmap (fn [[client-id lights]]
+                 (let [client (clients client-id)]
+                   (assert client (str "No client for " (pr-str client-id)))
+                   (->> lights
+                        (reduce (fn [m [id light]]
+                                  (let [id' (second id)]
+                                    (assoc m id' (assoc light :id id'))))
+                                {})
+                        (set-lights! client)))))
          dorun)))
 
 (defn poly-client
@@ -117,8 +126,8 @@
                     :interface \"hci0\"
                     ...}}}}"
   [config]
-  (->> config
-       (reduce (fn [m [id client-config]]
+  (->> (:clients config)
+       (reduce (fn [m [id config]]
                  (assoc m id (client config)))
                {})
        (Poly.)))

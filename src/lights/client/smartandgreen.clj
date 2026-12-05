@@ -101,9 +101,6 @@
         blinker
         (future
           (try
-            ;; One flash per call, so the loop stops within about one
-            ;; flash (1.4 s) of a name being entered, freeing the client
-            ;; for the next pairing.
             (while @blink?
               (sg/blink! sg-client address 0 {:times 1}))
 
@@ -114,7 +111,7 @@
               (error t "Unexpected error blinking lamp!"))))]
     (try
       (loop []
-        (println "What would you like to call this lamp? For instance, \"Dinosaur Egg 2\".")
+        (println "What would you like to call this lamp? ^C to abandon all changes, ^D to leave as a plain hex address.")
         (print "> ")
         (flush)
         (if-let [name (read-line)]
@@ -140,14 +137,12 @@
   [config]
   (with-open [client (sg/client (merge {:lights {}}
                                        (dissoc config :type)))]
-    (loop [skip? #{}]
-      (println "Scanning for unpaired lamps...")
+    (println "Scanning for unpaired lamps...")
+    (loop [lamps (->> (sg-core/discover (sg/state client) {:duration-ms 3000})
+                      (remove :paired?)
+                      set)]
       ; Pick a lamp
-      (if-let [{:keys [address]}
-               (->> (sg-core/discover (sg/state client) {:duration-ms 3000})
-                    (remove :paired?)
-                    (remove (comp skip? :address))
-                    first)]
+      (if-let [{:keys [address] :as lamp} (first lamps)]
         ; First pair the lamp
         (let [paired? (try (println "Pairing" address "...")
                            (sg/pair! client address address)
@@ -156,12 +151,11 @@
                              (println "Couldn't pair" address "("
                                       (.getMessage e) "); skipping.")
                              false))]
-          (if paired?
+          (when paired?
             ; Great, name it
-            (do (name-lamp! client address)
-                (recur skip?))
-            ; Failed
-            (recur (conj skip? address))))
+            (name-lamp! client address))
+          ; Failed
+          (recur (disj lamps lamp)))
         ; Done!
         (println "All available lamps paired.")))
     (sg-state->config (sg/state client))))

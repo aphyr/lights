@@ -611,7 +611,10 @@
          (party! (setup-config! (config options)))
 
          "serve"
-         (serve! (setup-config! (config options)))))
+         (serve! (setup-config! (config options))))
+
+       (shutdown-agents)
+       (System/exit 0))
      (catch clojure.lang.ExceptionInfo e
        (error e "Egads! A fatal error!\n"
               (with-out-str

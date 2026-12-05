@@ -16,19 +16,60 @@ aphyr@aphyr.com
 
 ## Getting Started
 
-## Auth
+This program stores state---what lighting control systems exist, how to talk to
+them, and auxiliary information about the lights. This information lives in
+`.config.edn`. It's written automatically by pairing commands, and at the end
+of each program run---some clients need to keep track of a sequence number
+across runs. This file contains auth tokens and cryptographic keys for your
+lighting system, so keep it private.
 
-To set up the app, run `lein run auth`. It'll automatically discover a Hue
-bridge on your network. If you'd like to pass a specific bridge, provide its IP
-like so:
+## Discovery
+
+To see what lighting devices are available, try `lein run discover`. This will
+print out some information about available lights, without changing state.
+
+## Pairing
+
+To run this program, you need to pair it to one or more lighting controllers.
+
+### Hue
+
+To set up a connection to a Hue bridge, run `lein run pair-hue`. It'll
+automatically discover a Hue bridge on your network, or you can pass a specific
+IP:
 
 ```
-lein run auth --address 10.0.0.20
+lein run pair-hue --address 10.0.0.20
 ```
 
-Auth will ask you to press your bridge's button, and generate credentials
+`pair-hue` will ask you to press your bridge's button, and generate credentials
 used to interact with the lights. These credentials are saved in `.config.edn`
-in the current directory.
+in the current directory; keep them secret.
+
+### Smart and Green
+
+[Smart and
+Green](https://www.spacelighting.com/product-category/brands/smart-and-green/)
+is a series of battery-powered color-changing LED lights. They speak Bluetooth
+Low-Energy. On a Linux machine with [bluez](https://bluez.github.io/), we can
+control these lights too.
+
+**WARNING**: While this project is written by hand, the smartandgreen client is
+entirely vibe-coded based on packet captures of the app. It might set your
+lights on fire and steal your lunch money.
+
+You'll need to reset each lamp before pairing it, which usually means holding a
+button on the bottom for ten seconds, then releasing it. Then you can run:
+
+```
+lein run pair-sag
+```
+
+This will scan for the closest unpaired lamp, pair it, and make it blink.
+You'll be asked to provide a friendly string name, like "Dinosaur Egg 2", so you
+can tell them apart. It then repeats the process until no unapired lights
+remain. The first paired lamp creates a mesh network, which will be used by the
+remaining lights.
 
 ## Running
 

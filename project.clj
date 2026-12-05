@@ -17,6 +17,7 @@
                  [spootnik/unilog "0.7.32"]
                  [org.clojure/tools.logging "1.3.0"]
                  [http-kit "2.9.0-beta2"]
+                 [com.aphyr/smartandgreen "0.1.0-SNAPSHOT"]
                  ]
   :repl-options {:init-ns lights.core}
   :main lights.core

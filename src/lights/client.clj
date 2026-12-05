@@ -8,8 +8,9 @@
   We need to store a good deal of persistent state between runs: what clients
   exist, how each one connects to the lighting system, what lights they have,
   and so on. We call this a config map. We use a config map to inflate actual
-  network clients when the program starts, and ask those clients to produce new
-  config values periodically, so we can pick up where we left off.
+  network clients when the program starts. When the program exits, we tear the
+  clients down and save each one's current config. This lets clients persist
+  state they might need for the next run.
 
   Lights are managed through several *clients*: for example, some over Hue's
   HTTP API, others through DMX, others through Bluetooth, and so on. We specify
@@ -44,7 +45,7 @@
          "Called on startup. Returns a new Client.")
 
   (teardown! [_]
-             "Called on shutdown.")
+             "Called on shutdown, before saving the client's config.")
 
   (get-lights [_]
               "Reads the current state of each light. Returns a map of light
@@ -122,9 +123,9 @@
                :address \"10.0.0.14\"
                :address \"...\"
                ...}
-              :sag {:smart-and-green
-                    :interface \"hci0\"
-                    ...}}}}"
+              :sag {:type    :smart-and-green
+                    :network {...}
+                    :lights  {...}}}}"
   [config]
   (->> (:clients config)
        (reduce (fn [m [id config]]

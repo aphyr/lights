@@ -55,6 +55,25 @@
      (println "Press the button on your bridge to continue...")
      (.get fut))))
 
+(defn discover-cmd
+  "Looks for a Hue bridge and prints its address to stdout."
+  []
+  (if-let [addr (discover)]
+    (println "Hue bridge: " addr)
+    (println "No Hue bridge found")))
+
+(defn pair-cmd!
+  "Creates an API key on the Hue bridge atthe given address (discovering one if
+  nil). Asks you to press the button, then returns a new client config map."
+  [address]
+  (let [bridge (or address
+                   (discover)
+                   (throw (ex-info "No Hue bridge found; pass --address" {})))]
+    (println "Paired Hue bridge" bridge)
+    {:type    :hue
+     :user    (create-api-key! bridge)
+     :address bridge}))
+
 (defn req!
   "Makes an HTTP request to the API. Takes a Client, a path under /clip/,
   and a map to merge in to clj-http's options."
@@ -354,13 +373,16 @@
                       cache]
   Client
   (config [this]
-    {:address address
+    {:type    :hue
+     :address address
      :user    user})
 
   (setup! [this]
     (ensure-global-zone! this)
     (ensure-global-scene! this)
     this)
+
+  (teardown! [this])
 
   (get-lights [this]
     (let [lights (get this "v2/resource/light" {})]

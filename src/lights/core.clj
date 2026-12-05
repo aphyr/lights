@@ -2,7 +2,8 @@
   (:gen-class)
   (:require [lights [color :as c]
                     [client :as client]]
-            [lights.client [hue :as h]]
+            [lights.client [hue :as h]
+                           [smartandgreen :as sag]]
             [clj-http.client :as http]
             [clojure [edn :as edn]
                      [pprint :refer [pprint]]]
@@ -15,16 +16,18 @@
             [clojure.tools.logging :refer [info warn error]]
             [org.httpkit.server :as http-server]
             [unilog.config :refer [start-logging!]])
-  (:import (java.io PushbackReader)))
+  (:import (java.io PushbackReader)
+           (java.nio.file CopyOption Files StandardCopyOption)
+           (java.nio.file.attribute FileAttribute PosixFilePermissions)))
 
 (def config-file
   "Where do we squirrel away your config map?"
   ".config.edn")
 
 (defn load-config
-  "Returns config from file."
+  "Returns config from file, or nil if there's no file yet."
   []
-  (try
+  (when (.exists (io/file config-file))
     (with-open [r (PushbackReader. (io/reader config-file))]
       (edn/read r))))
 
@@ -34,22 +37,71 @@
   ([]
    (config {}))
   ([opts]
-   (let [c (merge (load-config) opts)]
+   (let [c (merge (load-config) opts)
+         c (cond-> c
+            (not (contains? c :client))
+            (assoc :client {:type :poly, :clients {}}))]
      c)))
 
-(defn setup-config!
-  "Takes a config map and replaces its :client with a Client. As a side effect,
-  calls client/setup! on that client."
-  [config]
-  (let [client (-> config :client client/client client/setup!)]
-    (assoc config :client client)))
-
 (defn save-config!
-  "Saves config map to file. Clients are written as their config maps."
+  "Writes a config map to the config file as EDN."
   [config]
-  (with-open [w (io/writer config-file)]
-    (binding [*out* w]
-      (pprint config (update config :client client/config)))))
+  (let [text   (with-out-str (pprint config))
+        as-read (try (edn/read-string text)
+                     (catch Exception _
+                       ::unreadable))
+        _ (when-not (= config as-read)
+            (throw (ex-info "Config map didn't serialize correctly"
+                            {:expected config
+                             :actual as-read})))
+        target (.toAbsolutePath (.toPath (io/file config-file)))
+        attrs  (into-array FileAttribute
+                           [(PosixFilePermissions/asFileAttribute
+                              (PosixFilePermissions/fromString "rw-------"))])
+        tmp    (Files/createTempFile (.getParent target) ".config-" ".edn"
+                                     attrs)]
+    (try
+      (spit (.toFile tmp) text)
+      (Files/move tmp target (into-array CopyOption
+                                         [StandardCopyOption/ATOMIC_MOVE
+                                          StandardCopyOption/REPLACE_EXISTING]))
+      (finally (io/delete-file tmp true)))))
+
+(defn add-client-to-config!
+  "Adds a new client config map to the on-disk config."
+  [id client-config]
+  (-> (load-config)
+      (assoc-in [:client :clients id] client-config)
+      save-config!))
+
+(defn teardown-and-save-client!
+  "Takes a Client. Tears that client down, then saves its state to the config
+  file."
+  [client]
+  ; We reload the config from the file here, to avoid persisting CLI options.
+  (try (client/teardown! client)
+       (finally
+         (let [config  (config)
+               config' (assoc config :client (client/config client))]
+           (save-config! config')))))
+
+(defn setup-config!
+  "Takes a config map. Replaces its :client with a Client, and sets up that
+  client. Returns resulting config.
+
+  Also registers a shutdown hook for teardown-and-save-client! when the JVM
+  exits."
+  [config]
+  (let [client (-> config :client client/client client/setup!)
+        config (assoc config :client client)]
+    (.addShutdownHook
+      (Runtime/getRuntime)
+      (Thread. ^Runnable (fn teardown []
+                           (try (teardown-and-save-client! client)
+                                (catch Throwable t
+                                  (error t "Client teardown failed!"))))
+               "lights client teardown"))
+    config))
 
 (defn map-kv
   "Takes a function (f [k v]) which returns [k v], and builds a new map by
@@ -501,7 +553,14 @@
   ([]
    (println "Usage: lein run <cmd> <flags ...>")
    (println)
-   (println "Commands: auth, once, party, serve")
+   (println "Commands:")
+   (println "  discover     Lists available client devices")
+   (println "  pair-hue     Pairs a Hue bridge")
+   (println "  pair-sag     Pairs Smart and Green lights"
+   (println "  clusters     Lists available clusters of lights")
+   (println "  once         Changes the light colors once only.")
+   (println "  party        Changes the light colors repeatedly.")
+   (println "  serve        Runs a little HTTP RPC server")
    (println)
    (println "Flags:")
    (println (:summary (cli/parse-opts [] cli-opts))))
@@ -516,15 +575,20 @@
          (System/exit 1))
 
        (case cmd
-         "auth"
-         (do (let [bridge (or (:address options)
-                              (h/discover))]
-               (save-config!
-                 {:client {:type :poly
-                           :clients {:hue {:type :hue
-                                           :user    (h/create-api-key! bridge)
-                                           :address bridge}}}}))
-             (println "Auth complete. You may now party."))
+         "discover"
+         (let [config (config options)]
+           (h/discover-cmd)
+           (println)
+           (sag/discover-cmd (:sag (:clients (:client config)))))
+
+         "pair-hue"
+         (let [client-config (h/pair-cmd! (:address options))]
+           (add-client-to-config! :hue client-config))
+
+         "pair-sag"
+         (let [config        (config options)
+               client-config (sag/pair-cmd! (:sag (:clients (:client config))))]
+           (add-client-to-config! :sag client-config))
 
          "clusters"
          (->> options

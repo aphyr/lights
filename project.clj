@@ -8,6 +8,7 @@
                    :releases false}]]
   :dependencies [[org.clojure/clojure "1.12.0"]
                  [clj-http "3.12.3"]
+                 [dom-top "1.0.11"]
                  [hickory "0.7.1"]
                  [cheshire "5.12.0"]
                  [org.clojure/tools.cli "1.0.219"]

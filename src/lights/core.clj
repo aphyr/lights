@@ -1,7 +1,8 @@
 (ns lights.core
   (:gen-class)
   (:require [lights [color :as c]
-                    [hue :as h]]
+                    [client :as client]]
+            [lights.client [hue :as h]]
             [clj-http.client :as http]
             [clojure [edn :as edn]
                      [pprint :refer [pprint]]]
@@ -29,22 +30,26 @@
 
 (defn config
   "Takes CLI options. Loads config from file, merging in options map. Validates
-  config map, and returns it. Config also includes a mutable :cache map, which
-  is used to speed up some Hue API queries."
+  config map, and returns it."
   ([]
    (config {}))
   ([opts]
    (let [c (merge (load-config) opts)]
-     (assert (string? (:user c)))
-     (assert (string? (:address c)))
-     (assoc c :cache (atom {})))))
+     c)))
+
+(defn setup-config!
+  "Takes a config map and replaces its :client with a Client. As a side effect,
+  calls client/setup! on that client."
+  [config]
+  (let [client (-> config :client client/client client/setup!)]
+    (assoc config :client client)))
 
 (defn save-config!
-  "Saves config map to file."
+  "Saves config map to file. Clients are written as their config maps."
   [config]
   (with-open [w (io/writer config-file)]
     (binding [*out* w]
-      (pprint (dissoc config :cache)))))
+      (pprint config (update config :client client/config)))))
 
 (defn map-kv
   "Takes a function (f [k v]) which returns [k v], and builds a new map by
@@ -63,30 +68,24 @@
   (min 255 (max 0 x)))
 
 (defn light->cluster-name
-  "It's common to have multiple lights nearby, say in a single fixture. We call
-  this a 'cluster', and identify the bulbs by having a naming scheme like:
+  "It's common to have multiple lights nearby, say in a single fixture. For
+  now, we're going to group lights by their name up to but not including the
+  final element.
 
-    Kitchen Left, Kitchen Right
-    Kitchen A, Kitchen B, ...
-    Kitchen 1, Kitchen 2, ...
-
-  This function takes a light map, detects one of these special postfixes, and
-  returns the cluster name (e.g. 'Kitchen'). Any lights without a cluster
-  postfix has a cluster name equal to itself."
-  [light]
-  (let [name (:name (:metadata light))]
-    (assert (string? name)
-            (str "Expected a light, got " (pr-str light)))
-    (if-let [match (re-find #"^(.+?)\s+(\d+|[A-Z]|Left|Right)$" name)]
-      (match 1)
-      name)))
+  This function takes a light map like `{:name [1 2 3]}` and returns `[1 2]`.
+  If the name has only one element, that's the cluster."
+  [{:keys [name] :as light}]
+  (assert (vector? name)
+          (str "Expected a light, got " (pr-str light)))
+  (if (< 1 (count name))
+    (subvec name 0 (dec (count name)))
+    name))
 
 (defn lights->clusters
-  "Groups a sequence of lights together if they share a common prefix with only
-  letters or numbers distinguishing them. Takes a lights map, returns a vector
-  of vectors of lights in the same cluster."
+  "Groups a sequence of lights together into clusters. Takes a lights map,
+  returns a vector of vectors of lights in the same cluster."
   [lights]
-  (->> lights
+  (->> (vals lights)
        (group-by light->cluster-name)
        vals))
 
@@ -95,8 +94,9 @@
   side? We like to give these lights similar colors."
   [lights]
   (->> lights
-       (map (comp :name :metadata))
-       (every? (partial re-find #".*(Left|Right)$"))
+       (map :name)
+       (map last)
+       (every? (partial re-find #"(Left|Right)$"))
        boolean))
 
 (defn large-cluster?
@@ -236,39 +236,28 @@
         (< (c/l c1) 1/10)    ; h1 very dim
         (< (c/l c2) 1/10)))) ; h2 very dim
 
-(defn light-color
-  "Takes a light map from the Hue API, returns its color."
-  [light]
-  (c/hue (:xy (:color light))
-         (:brightness (:dimming light))))
-
-(defn dynamics-update
-  "Yields a partial map for updating a light, given a config, with the
-  transition time :dynamics field."
+(defn transition-time
+  "How long should we take to apply a transition to a new state?"
   [config]
-  {:duration (-> (:interval config)
-                 (* 1000) ; millis
-                 (* 3/5)  ; spend some time stable
-                 long)})
+  (-> (:interval config)
+      (* 1000) ; millis
+      (* 3/5)  ; spend some time stable
+      long))
 
 (defn color-update
-  "Takes a config map, a light map, and a color. Produces a color update map
-  with :dimming and :color transitioning to that color. If bri is too low,
-  turns off."
+  "Takes a config map, a light map, and a color. Produces a new lights map with
+  :dimming and :color transitioning to that color."
   [config light color']
-  (let [color' (c/->hue color')]
-    ;(prn "Color:" color')
-    {(:id light)
-     {; An experiment--turning off lights entirely when we ask for very dim
-      ; values. I'm not sure I like this--the transition is rather abrupt.
-      :on       {:on true #_(< 0 (:bri color'))}
-      :dynamics (dynamics-update config)
-      :dimming {:brightness (* (:bri color')
-                               ; Scale by CLI brightness
-                               (:brightness-max config)
-                               1/100)}
-      :color {:xy {:x (:x color')
-                   :y (:y color')}}}}))
+  ;(prn "Color:" color')
+  {(:id light)
+   (assoc light
+          ; An experiment--turning off lights entirely when we ask for very
+          ; dim values. I'm not sure I like this--the transition is rather
+          ; abrupt.
+          :on? true #_(< 0 (c/l color'))
+          :transition-time (transition-time config)
+          ; Scale by CLI brightness
+          :color (c/update-l color' * (:brightness-max config) 1/100))})
 
 (defn apply-color-to-light
   "Applies a color to a particular light, yielding a settings map for lights!
@@ -277,7 +266,7 @@
   ~aesthetic~."
   [config color' light]
   ;(pprint light)
-  (let [color (light-color light)]
+  (let [color (:color light)]
     (if (near-hue? color color')
       ; We can execute an aesthetic transition
       (color-update config light color')
@@ -287,27 +276,23 @@
           nil ; Abort
           ))))
 
-(defn gradient-colors
-  "Takes a gradient light, returns a vector of colors."
-  [light]
-  (let [bri (:brightness (:dimming light))]
-    (mapv (fn [point]
-            (c/hue (:xy (:color point)) bri))
-          (:points (:gradient light)))))
-
 (defn apply-gradient-to-light-
   "Picks a few points from a gradient and constructs a settings map for lights!
   which applies palette colors to a light as a gradient. Returns nil if we fail
   to generate a new gradient, which will happen often."
   [config palette light]
-  (let [colors   (gradient-colors light)
+  (let [colors  (or (:gradient light)
+                    [(:color light)])
         palette (shuffle palette)
-        ; Get the endpoints. If the light is a single color this will be empty.
+        ; Get the endpoints.
         p1 (or (first colors) (first palette))
         p2 (or (peek colors)  (second palette))
         ; Find new endpoint colors
         p1 (first (filter (partial near-hue? p1) (shuffle palette)))
-        p2 (first (filter (partial near-hue? p2) (shuffle palette)))]
+        p2 (first (filter (partial near-hue? p2) (shuffle palette)))
+        ; We won't scale luminosity; strips are generally dim relative to all
+        ; other lights
+        luminosity (rand)]
     (when (and p1 p2)
       (let [; Perturb and pin to max values
             ; Pin to max value
@@ -332,23 +317,19 @@
             ds (/ (- (c/s p2) (c/s p1)) n)
             ; Expand to 5 color points
             colors' (mapv (fn [i]
-                            (-> (c/hsv (+ h1       (* i dh))
+                            (-> (c/hsl (+ h1       (* i dh))
                                        (+ (c/s p1) (* i ds))
-                                       1) ; Always max value
+                                       luminosity) ; Always max luminosity
                                 c/->hue))
-                          (range n))
-            points' (mapv (fn [color]
-                           {:color {:xy (select-keys color [:x :y])}})
-                         colors')]
+                          (range n))]
         ; Double-check that our newly generated midpoint won't pull us too far
         ; from the current midpoint.
         (if (or (< (count colors) 3)
                   (near-hue? (nth colors 2) (nth colors' 2)))
           {(:id light)
-           {:dynamics (dynamics-update config)
-            ; Strips are a lot dimmer than normal lights and should be maxed out
-            :dimming {:brightness (rand-int 100)}
-            :gradient {:points points'}}}
+           (assoc light
+            :transition-time  (transition-time config)
+            :gradient         colors')}
           ;(prn "New gradient midpoint too far from current midpoint")
           )))))
 
@@ -365,7 +346,7 @@
   "Applies a palette, possibly with a preferred color, to a light, returning an
   update map or nil."
   [config palette color light]
-  (if (h/gradient? light)
+  (if (client/gradient? light)
     (apply-gradient-to-light config palette light)
     (apply-color-to-light config color light)))
 
@@ -439,7 +420,7 @@
   their hues are close-ish, or by turning them off. Returns nil and does
   nothing if it can't preserve aesthetic transitions."
   ([config palette]
-   (apply-palette! config (h/lights config) palette))
+   (apply-palette! config (client/get-lights (:client config)) palette))
   ([config lights palette]
    (let [clusters (lights->clusters lights)
          settings (map (partial apply-palette-to-cluster config palette)
@@ -449,7 +430,7 @@
            (print ".")
            (flush)
            nil)
-       (do (h/lights! config (reduce merge {} settings))
+       (do (client/set-lights! (:client config) (reduce merge {} settings))
            (print "O")
            (flush)
            true)))))
@@ -458,19 +439,12 @@
   "Applies a random palette to the current light state, retrying until it can
   generate a palette which can be applied aesthetically."
   [config]
-  (let [lights (h/lights config)]
+  (let [lights (client/get-lights (:client config))]
+    ;(prn "lights:")
+    ;(pprint lights)
     (loop []
       (or (apply-palette! config lights (rand-palette))
           (recur)))))
-
-(defn init!
-  "Runs one-time initialization--creating the global zone, for instance.
-  Returns config."
-  [config]
-  (h/ensure-global-zone! config)
-  (h/ensure-global-scene! config)
-  ;(pprint @(:cache config))
-  config)
 
 (defn once!
   "Takes a config map and applies a new random palette, just once."
@@ -542,38 +516,40 @@
          (System/exit 1))
 
        (case cmd
-         ; For building a graalvm native image
-         "graalvm-profile"
-         (do (let [bridge (h/discover)]
-               (h/create-api-key! bridge)
-               (once! (config options))))
-
          "auth"
          (do (let [bridge (or (:address options)
                               (h/discover))]
                (save-config!
-                 {:user    (h/create-api-key! bridge)
-                  :address bridge}))
+                 {:client {:type :poly
+                           :clients {:hue {:type :hue
+                                           :user    (h/create-api-key! bridge)
+                                           :address bridge}}}}))
              (println "Auth complete. You may now party."))
 
          "clusters"
          (->> options
               config
-              init!
-              h/lights
+              setup-config!
+              :client
+              client/get-lights
               lights->clusters
               (map (comp light->cluster-name first))
               sort
               (mapv println))
 
          "once"
-         (once! (init! (config options)))
+         (once! (setup-config! (config options)))
 
          "party"
-         (party! (init! (config options)))
+         (party! (setup-config! (config options)))
 
          "serve"
-         (serve! (init! (config options)))))
+         (serve! (setup-config! (config options)))))
+     (catch clojure.lang.ExceptionInfo e
+       (error e "Egads! A fatal error!\n"
+              (with-out-str
+                (pprint (ex-data e))))
+       (System/exit 1))
      (catch Throwable t
        (error t "Egads! A fatal error!")
        (System/exit 1)))))

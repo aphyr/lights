@@ -79,8 +79,10 @@
   file."
   [client]
   ; We reload the config from the file here, to avoid persisting CLI options.
-  (try (client/teardown! client)
+  (try (info "Tearing down client...")
+       (client/teardown! client)
        (finally
+         (info "Saving client config")
          (let [config  (config)
                config' (assoc config :client (client/config client))]
            (save-config! config')))))
@@ -99,7 +101,10 @@
       (Thread. ^Runnable (fn teardown []
                            (try (teardown-and-save-client! client)
                                 (catch Throwable t
-                                  (error t "Client teardown failed!"))))
+                                  (error t "Client teardown failed!"))
+                                (finally
+                                  (info "Shutting down agents")
+                                  (shutdown-agents))))
                "lights client teardown"))
     config))
 
@@ -548,6 +553,17 @@
    ["-u" "--user USERNAME" "Username for your Hue bridge."]
   ])
 
+(defn off!
+  "Turns all lights off."
+  [{:keys [client] :as config}]
+  (->> (client/get-lights client)
+       (mapv (fn [[id light]]
+               [id (assoc light
+                          :transition-time 1000
+                          :on? false)]))
+       (into {})
+       (client/set-lights! client)))
+
 (defn -main
   "Main entry point"
   ([]
@@ -560,6 +576,7 @@
    (println "  clusters     Lists available clusters of lights")
    (println "  once         Changes the light colors once only.")
    (println "  party        Changes the light colors repeatedly.")
+   (println "  off          Turns all lights off.")
    (println "  serve        Runs a little HTTP RPC server")
    (println)
    (println "Flags:")
@@ -610,10 +627,12 @@
          "party"
          (party! (setup-config! (config options)))
 
+         "off"
+         (off! (setup-config! (config options)))
+
          "serve"
          (serve! (setup-config! (config options))))
 
-       (shutdown-agents)
        (System/exit 0))
      (catch clojure.lang.ExceptionInfo e
        (error e "Egads! A fatal error!\n"

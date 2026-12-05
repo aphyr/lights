@@ -556,7 +556,7 @@
    (println "Commands:")
    (println "  discover     Lists available client devices")
    (println "  pair-hue     Pairs a Hue bridge")
-   (println "  pair-sag     Pairs Smart and Green lights"
+   (println "  pair-sag     Pairs Smart and Green lights")
    (println "  clusters     Lists available clusters of lights")
    (println "  once         Changes the light colors once only.")
    (println "  party        Changes the light colors repeatedly.")
@@ -565,7 +565,10 @@
    (println "Flags:")
    (println (:summary (cli/parse-opts [] cli-opts))))
   ([cmd & args]
-   (start-logging! {:level "info", :console true})
+   ; Suppress dbus logging; it's overly chatty
+   (start-logging! {:level     "info"
+                    :console   true
+                    :overrides {"org.freedesktop.dbus" "warn"}})
    (try
      (let [{:keys [options arguments summary errors]}
            (cli/parse-opts args cli-opts)]

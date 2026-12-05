@@ -65,7 +65,7 @@
       (Files/move tmp target (into-array CopyOption
                                          [StandardCopyOption/ATOMIC_MOVE
                                           StandardCopyOption/REPLACE_EXISTING]))
-      (finally (io/delete-file tmp true)))))
+      (finally (io/delete-file (.toFile tmp) true)))))
 
 (defn add-client-to-config!
   "Adds a new client config map to the on-disk config."
